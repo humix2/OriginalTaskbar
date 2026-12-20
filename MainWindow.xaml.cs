@@ -4,6 +4,7 @@ using System.Security.Principal;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using WindowsDesktop;
 
 namespace OriginalTaskbar;
@@ -26,17 +27,37 @@ public partial class MainWindow : Window
     // an Explorer-restart, a Windows 11 transition window we've never seen before, ...), this
     // guarantees it gets hidden again within one interval, without needing to reverse-engineer
     // exactly how Explorer did it this time.
-    private readonly DispatcherTimer _taskbarEnforceTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    //
+    // TaskbarWatcher already re-hides the taskbar the instant Explorer shows it, so this is only
+    // a fallback; it used to run every 150 ms and re-enumerate every process and window each
+    // time, which alone kept a core ~10% busy and prevented deep CPU idle on battery.
+    private readonly DispatcherTimer _taskbarEnforceTimer = new() { Interval = TimeSpan.FromSeconds(1) };
 
-    private readonly DispatcherTimer _fullscreenCheckTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
+    // Fullscreen changes arrive via ABN_FULLSCREENAPP and foreground-window events; this slow
+    // poll only catches a window that goes fullscreen in place without either firing.
+    private readonly DispatcherTimer _fullscreenCheckTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private bool _hiddenForFullscreen;
 
     private readonly RunningAppsService _runningApps = new();
-    private readonly DispatcherTimer _appsRefreshTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly WindowEventWatcher _windowEvents = new();
+    // Bursts of window events (an app opening fires dozens) collapse into one refresh.
+    private readonly DispatcherTimer _appsDebounceTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    // Safety net in case some change produced no event we listen for.
+    private readonly DispatcherTimer _appsRefreshTimer = new() { Interval = TimeSpan.FromSeconds(15) };
     private bool _isRefreshingApps;
+    private bool _appsRefreshPending;
+    private HashSet<IntPtr> _shownAppHandles = new();
 
     private readonly TrayIconMirrorService _trayIconMirror = new();
-    private readonly DispatcherTimer _trayIconRefreshTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    // UI Automation across into Explorer is one of the most expensive things this app does.
+    private readonly DispatcherTimer _trayIconRefreshTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+
+    // Everything periodic is suspended while nobody can see the bar (screen off, session locked,
+    // fullscreen app in front).
+    private bool _displayOn = true;
+    private bool _sessionLocked;
+    private IntPtr _displayStateNotification;
+    private int _tickCount;
 
     private readonly AppBarService _appBar = new();
     private readonly DispatcherTimer _pinRetryTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
@@ -69,9 +90,17 @@ public partial class MainWindow : Window
         // taskbar-restore cleanup). Runs on its own slower timer, off the UI thread.
         _appsRefreshTimer.Tick += async (_, _) => await RefreshRunningAppsAsync();
         _appsRefreshTimer.Start();
+        _appsDebounceTimer.Tick += async (_, _) =>
+        {
+            _appsDebounceTimer.Stop();
+            await RefreshRunningAppsAsync();
+        };
+        _windowEvents.WindowChanged += OnWindowChanged;
 
         _trayIconRefreshTimer.Tick += (_, _) => RefreshTrayIcons();
         _trayIconRefreshTimer.Start();
+
+        SystemEvents.SessionSwitch += OnSessionSwitch;
 
         TaskbarService.HideAll();
         _reHideTaskbarTimer.Tick += (_, _) =>
@@ -85,10 +114,13 @@ public partial class MainWindow : Window
 
         _fullscreenCheckTimer.Tick += (_, _) => UpdateFullscreenSuppression();
         _fullscreenCheckTimer.Start();
+        // Re-check with our own detector rather than trusting the flag: ABN_FULLSCREENAPP is
+        // per-monitor and we only care about the primary one.
+        _appBar.FullscreenAppChanged += _ => UpdateFullscreenSuppression();
 
         _taskbarEnforceTimer.Tick += (_, _) =>
         {
-            if (!_reHideTaskbarTimer.IsEnabled) TaskbarService.HideAll();
+            if (!_reHideTaskbarTimer.IsEnabled) TaskbarService.EnsureHidden();
         };
         _taskbarEnforceTimer.Start();
 
@@ -108,6 +140,13 @@ public partial class MainWindow : Window
             WarmUpVirtualDesktopApi();
             TryPinToAllDesktops();
             TryRegisterAppBar();
+            UpdateDesktopLabel();
+
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            System.Windows.Interop.HwndSource.FromHwnd(hwnd)?.AddHook(PowerWndProc);
+            var displayGuid = NativeMethods.GUID_CONSOLE_DISPLAY_STATE;
+            _displayStateNotification = NativeMethods.RegisterPowerSettingNotification(
+                hwnd, ref displayGuid, NativeMethods.DEVICE_NOTIFY_WINDOW_HANDLE);
         };
         VirtualDesktop.CurrentChanged += OnVirtualDesktopChanged;
     }
@@ -116,7 +155,19 @@ public partial class MainWindow : Window
     {
         try
         {
-            TrayIconList.ItemsSource = _trayIconMirror.GetNotifyIcons();
+            var fresh = _trayIconMirror.GetNotifyIcons();
+
+            // Re-assigning ItemsSource rebuilds every item container and re-renders the bar;
+            // when nothing visible changed, just hand the existing items the fresh UIA elements.
+            if (TrayIconList.ItemsSource is List<TrayIconInfo> current &&
+                current.Count == fresh.Count &&
+                current.Zip(fresh).All(p => p.First.Name == p.Second.Name && ReferenceEquals(p.First.Icon, p.Second.Icon)))
+            {
+                for (var i = 0; i < current.Count; i++) current[i].Element = fresh[i].Element;
+                return;
+            }
+
+            TrayIconList.ItemsSource = fresh;
         }
         catch (Exception ex)
         {
@@ -221,6 +272,110 @@ public partial class MainWindow : Window
 
         _hiddenForFullscreen = isFullscreen;
         Visibility = isFullscreen ? Visibility.Hidden : Visibility.Visible;
+        UpdateActivity();
+    }
+
+    private void OnWindowChanged(uint eventType, IntPtr hwnd)
+    {
+        if (eventType == WindowEventWatcher.EVENT_SYSTEM_FOREGROUND)
+        {
+            UpdateFullscreenSuppression();
+            // Focus changes alone don't alter the apps list (it's kept in first-seen order).
+            return;
+        }
+
+        // A destroyed window only matters if it was one we're showing.
+        if (eventType == WindowEventWatcher.EVENT_OBJECT_DESTROY && !_shownAppHandles.Contains(hwnd)) return;
+
+        ScheduleAppsRefresh();
+    }
+
+    private void ScheduleAppsRefresh()
+    {
+        if (!IsBarSeen) { _appsRefreshPending = true; return; }
+        _appsDebounceTimer.Stop();
+        _appsDebounceTimer.Start();
+    }
+
+    private bool IsBarSeen => _displayOn && !_sessionLocked && !_hiddenForFullscreen;
+
+    // Starts/stops the periodic work according to whether the bar can currently be seen.
+    private void UpdateActivity()
+    {
+        var active = IsBarSeen;
+        if (active && !_timer.IsEnabled)
+        {
+            Log.Write("Resuming periodic updates.");
+            _timer.Start();
+            _trayIconRefreshTimer.Start();
+            _appsRefreshTimer.Start();
+            Timer_Tick(null, EventArgs.Empty);
+            UpdateDesktopLabel();
+            RefreshTrayIcons();
+            if (_appsRefreshPending)
+            {
+                _appsRefreshPending = false;
+                _ = RefreshRunningAppsAsync();
+            }
+        }
+        else if (!active && _timer.IsEnabled)
+        {
+            Log.Write("Suspending periodic updates.");
+            _timer.Stop();
+            _trayIconRefreshTimer.Stop();
+            _appsRefreshTimer.Stop();
+            _appsDebounceTimer.Stop();
+        }
+
+        // While the screen is off or the session is locked there's nothing to enforce or detect.
+        var awake = _displayOn && !_sessionLocked;
+        if (awake)
+        {
+            if (!_taskbarEnforceTimer.IsEnabled)
+            {
+                if (!_reHideTaskbarTimer.IsEnabled) TaskbarService.HideAll();
+                _taskbarEnforceTimer.Start();
+                _fullscreenCheckTimer.Start();
+            }
+        }
+        else
+        {
+            _taskbarEnforceTimer.Stop();
+            _fullscreenCheckTimer.Stop();
+        }
+    }
+
+    private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (e.Reason == SessionSwitchReason.SessionLock) _sessionLocked = true;
+            else if (e.Reason == SessionSwitchReason.SessionUnlock) _sessionLocked = false;
+            else return;
+            UpdateActivity();
+        });
+    }
+
+    private IntPtr PowerWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg != NativeMethods.WM_POWERBROADCAST) return IntPtr.Zero;
+
+        switch (wParam.ToInt32())
+        {
+            case NativeMethods.PBT_POWERSETTINGCHANGE:
+                var setting = Marshal.PtrToStructure<NativeMethods.POWERBROADCAST_SETTING>(lParam);
+                if (setting.PowerSetting == NativeMethods.GUID_CONSOLE_DISPLAY_STATE)
+                {
+                    _displayOn = setting.Data != 0; // dimmed still counts as on
+                    UpdateActivity();
+                }
+                break;
+            case NativeMethods.PBT_APMPOWERSTATUSCHANGE:
+                // AC plugged/unplugged - reflect it now instead of at the next battery poll.
+                UpdateBattery();
+                break;
+        }
+        return IntPtr.Zero;
     }
 
     private void OnVirtualDesktopChanged(object? sender, VirtualDesktopChangedEventArgs e)
@@ -234,20 +389,41 @@ public partial class MainWindow : Window
             // react immediately here rather than waiting for _taskbarEnforceTimer's next tick.
             if (!_reHideTaskbarTimer.IsEnabled) TaskbarService.HideAll();
 
+            UpdateDesktopLabel();
             _ = RefreshRunningAppsAsync();
         });
     }
 
     private async Task RefreshRunningAppsAsync()
     {
-        if (_isRefreshingApps || !_settings.ShowRunningApps) return;
+        if (!_settings.ShowRunningApps) return;
+        if (_isRefreshingApps)
+        {
+            // Changes that arrive mid-refresh would otherwise be dropped until the fallback tick.
+            _appsRefreshPending = true;
+            return;
+        }
         _isRefreshingApps = true;
+        _appsRefreshPending = false;
 
         try
         {
             var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
             var apps = await Task.Run(() => _runningApps.GetCurrentDesktopApps(hwnd));
             Log.Write($"Running apps found: {apps.Count}");
+            _shownAppHandles = apps.Select(a => a.Handle).ToHashSet();
+
+            // Skip the rebuild/re-render when the list is effectively unchanged (the common case
+            // for title-change events from browsers, players, etc. on windows we don't show).
+            if (RunningAppsList.ItemsSource is List<AppWindowInfo> current &&
+                current.Count == apps.Count &&
+                current.Zip(apps).All(p => p.First.Handle == p.Second.Handle &&
+                                           p.First.Title == p.Second.Title &&
+                                           ReferenceEquals(p.First.Icon, p.Second.Icon)))
+            {
+                return;
+            }
+
             RunningAppsList.ItemsSource = apps;
         }
         catch (Exception ex)
@@ -257,6 +433,11 @@ public partial class MainWindow : Window
         finally
         {
             _isRefreshingApps = false;
+            if (_appsRefreshPending && IsBarSeen)
+            {
+                _appsRefreshPending = false;
+                ScheduleAppsRefresh();
+            }
         }
     }
 
@@ -402,8 +583,15 @@ public partial class MainWindow : Window
         var (recvPerSec, sentPerSec) = GetNetworkThroughput();
         NetworkLabel.Text = $"↓{FormatSpeed(recvPerSec)}    ↑{FormatSpeed(sentPerSec)}";
 
-        UpdateDesktopLabel();
-        UpdateBattery();
+        // The desktop label is driven by VirtualDesktop.CurrentChanged; battery percentage moves
+        // slowly and AC changes arrive via WM_POWERBROADCAST. Both only need an occasional
+        // safety-net refresh (the desktop one is a cross-process COM call into Explorer).
+        _tickCount++;
+        if (_tickCount % 10 == 0)
+        {
+            UpdateDesktopLabel();
+            UpdateBattery();
+        }
     }
 
     private void UpdateDesktopLabel()
@@ -494,8 +682,13 @@ public partial class MainWindow : Window
         _reHideTaskbarTimer.Stop();
         _fullscreenCheckTimer.Stop();
         _taskbarEnforceTimer.Stop();
+        _appsDebounceTimer.Stop();
         _keyboardHook.Dispose();
         _taskbarWatcher.Dispose();
+        _windowEvents.Dispose();
+        SystemEvents.SessionSwitch -= OnSessionSwitch;
+        if (_displayStateNotification != IntPtr.Zero)
+            NativeMethods.UnregisterPowerSettingNotification(_displayStateNotification);
         VirtualDesktop.CurrentChanged -= OnVirtualDesktopChanged;
         _appBar.Unregister();
         TaskbarService.ShowAll();

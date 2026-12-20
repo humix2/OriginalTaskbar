@@ -6,6 +6,30 @@ namespace OriginalTaskbar;
 // Controls visibility of the standard Windows taskbar (primary + one per additional monitor).
 internal static class TaskbarService
 {
+    // Finding the taskbar windows means enumerating every process (for explorer's PIDs) and every
+    // top-level window, which is far too expensive to repeat on each enforce tick. The handles
+    // stay valid until Explorer restarts or a monitor is added, so cache them and re-enumerate
+    // only when a cached handle stops being a live taskbar window.
+    private static List<IntPtr> _cached = new();
+
+    private static List<IntPtr> GetTaskbarWindows()
+    {
+        if (_cached.Count > 0 && _cached.All(IsTaskbarWindow)) return _cached;
+        _cached = FindTaskbarWindows();
+        return _cached;
+    }
+
+    // Forces a fresh enumeration next time (e.g. after a display change adds a secondary taskbar).
+    public static void Invalidate() => _cached = new();
+
+    private static bool IsTaskbarWindow(IntPtr hWnd)
+    {
+        if (!NativeMethods.IsWindow(hWnd)) return false;
+        var sb = new StringBuilder(64);
+        NativeMethods.GetClassName(hWnd, sb, sb.Capacity);
+        return sb.ToString() is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
+    }
+
     private static List<IntPtr> FindTaskbarWindows()
     {
         var handles = new List<IntPtr>();
@@ -43,13 +67,23 @@ internal static class TaskbarService
 
     public static void HideAll()
     {
-        foreach (var hWnd in FindTaskbarWindows())
+        foreach (var hWnd in GetTaskbarWindows())
             NativeMethods.ShowWindow(hWnd, NativeMethods.SW_HIDE);
+    }
+
+    // Cheap periodic check: only touches a taskbar that is actually visible again.
+    public static void EnsureHidden()
+    {
+        foreach (var hWnd in GetTaskbarWindows())
+        {
+            if (NativeMethods.IsWindowVisible(hWnd))
+                NativeMethods.ShowWindow(hWnd, NativeMethods.SW_HIDE);
+        }
     }
 
     public static void ShowAll()
     {
-        foreach (var hWnd in FindTaskbarWindows())
+        foreach (var hWnd in GetTaskbarWindows())
             NativeMethods.ShowWindow(hWnd, NativeMethods.SW_SHOW);
     }
 }

@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <Nullable>enable</Nullable>
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -13,8 +13,6 @@
 
   <ItemGroup>
     <PackageReference Include="Slions.VirtualDesktop" Version="6.9.2" />
-    <PackageReference Include="Slions.VirtualDesktop.WPF" Version="6.9.2" />
-    <PackageReference Include="System.Drawing.Common" Version="8.0.0" />
-  </ItemGroup>
+    <PackageReference Include="Slions.VirtualDesktop.WPF" Version="6.9.2" />  </ItemGroup>
 
 </Project>

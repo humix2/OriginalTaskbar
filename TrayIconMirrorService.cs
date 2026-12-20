@@ -14,7 +14,8 @@ namespace OriginalTaskbar;
 internal sealed class TrayIconInfo
 {
     public required string Name { get; init; }
-    public required AutomationElement Element { get; init; }
+    // Settable so an unchanged list can keep its displayed items and just take the fresh element.
+    public required AutomationElement Element { get; set; }
     public ImageSource? Icon { get; init; }
 }
 

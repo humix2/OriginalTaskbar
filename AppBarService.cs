@@ -15,6 +15,7 @@ internal sealed class AppBarService
     private const int ABM_SETPOS = 0x00000003;
     private const int ABE_TOP = 1;
     private const int ABN_POSCHANGED = 1;
+    private const int ABN_FULLSCREENAPP = 2;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT
@@ -103,11 +104,22 @@ internal sealed class AppBarService
         _window.Height = (abd.rc.Bottom - abd.rc.Top) / dpiScale;
     }
 
+    // Windows tells every AppBar when a fullscreen app opens/closes on its monitor - the same
+    // signal the real taskbar uses. Lets fullscreen detection react without polling.
+    public event Action<bool>? FullscreenAppChanged;
+
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (msg == _callbackMessageId && wParam.ToInt32() == ABN_POSCHANGED)
+        if (msg != _callbackMessageId) return IntPtr.Zero;
+
+        switch (wParam.ToInt32())
         {
-            ApplyPosition();
+            case ABN_POSCHANGED:
+                ApplyPosition();
+                break;
+            case ABN_FULLSCREENAPP:
+                FullscreenAppChanged?.Invoke(lParam != IntPtr.Zero);
+                break;
         }
         return IntPtr.Zero;
     }
