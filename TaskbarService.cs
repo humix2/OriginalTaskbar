@@ -83,6 +83,9 @@ internal static class TaskbarService
 
     public static void ShowAll()
     {
+        // A monitor added since the last enumeration has a taskbar that TaskbarWatcher hid but the
+        // cache doesn't know about; without a fresh lookup it would stay hidden after we exit.
+        Invalidate();
         foreach (var hWnd in GetTaskbarWindows())
             NativeMethods.ShowWindow(hWnd, NativeMethods.SW_SHOW);
     }
