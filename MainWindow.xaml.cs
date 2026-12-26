@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using OriginalTaskbar.Fan;
 using WindowsDesktop;
 
 namespace OriginalTaskbar;
@@ -66,12 +67,18 @@ public partial class MainWindow : Window
     private readonly AppSettings _settings = AppSettings.Load();
     private bool _batteryPresent;
 
+    private FanStatus? _fanStatus;
+    private bool _isRefreshingFan;
+    private int _fanMisses;
+
     public MainWindow()
     {
         InitializeComponent();
         LogStartupDiagnostics();
         ApplyVisibility();
         UpdateBattery();
+        ShowFanStatus(null);
+        _ = RefreshFanAsync();
 
         Left = 0;
         Top = 0;
@@ -490,6 +497,7 @@ public partial class MainWindow : Window
             case "ClockSeconds": _settings.ShowClockSeconds = !_settings.ShowClockSeconds; break;
             case "Cpu": _settings.ShowCpu = !_settings.ShowCpu; break;
             case "Memory": _settings.ShowMemory = !_settings.ShowMemory; break;
+            case "Fan": _settings.ShowFan = !_settings.ShowFan; break;
             case "Network": _settings.ShowNetwork = !_settings.ShowNetwork; break;
             case "Battery": _settings.ShowBattery = !_settings.ShowBattery; break;
             case "DesktopLabel": _settings.ShowDesktopLabel = !_settings.ShowDesktopLabel; break;
@@ -508,6 +516,7 @@ public partial class MainWindow : Window
         CpuGroup.Visibility = ToVisibility(_settings.ShowCpu);
         MemorySeparator.Visibility = ToVisibility(_settings.ShowMemory);
         MemoryGroup.Visibility = ToVisibility(_settings.ShowMemory);
+        FanGroup.Visibility = ToVisibility(_settings.ShowFan);
         NetworkSeparator.Visibility = ToVisibility(_settings.ShowNetwork);
         NetworkLabel.Visibility = ToVisibility(_settings.ShowNetwork);
         DesktopLabel.Visibility = ToVisibility(_settings.ShowDesktopLabel);
@@ -517,6 +526,7 @@ public partial class MainWindow : Window
         ShowClockSecondsMenuItem.IsChecked = _settings.ShowClockSeconds;
         ShowCpuMenuItem.IsChecked = _settings.ShowCpu;
         ShowMemoryMenuItem.IsChecked = _settings.ShowMemory;
+        ShowFanMenuItem.IsChecked = _settings.ShowFan;
         ShowNetworkMenuItem.IsChecked = _settings.ShowNetwork;
         ShowBatteryMenuItem.IsChecked = _settings.ShowBattery;
         ShowDesktopLabelMenuItem.IsChecked = _settings.ShowDesktopLabel;
@@ -535,6 +545,7 @@ public partial class MainWindow : Window
                      (BatteryGroup, BatterySeparator),
                      (CpuGroup, CpuSeparator),
                      (MemoryGroup, MemorySeparator),
+                     (FanGroup, FanSeparator),
                      (NetworkLabel, NetworkSeparator),
                  })
         {
@@ -587,10 +598,77 @@ public partial class MainWindow : Window
         // slowly and AC changes arrive via WM_POWERBROADCAST. Both only need an occasional
         // safety-net refresh (the desktop one is a cross-process COM call into Explorer).
         _tickCount++;
+        // Ask less often while there is no service to answer.
+        if (_settings.ShowFan && _tickCount % (_fanStatus is null ? 10 : 2) == 0) _ = RefreshFanAsync();
         if (_tickCount % 10 == 0)
         {
             UpdateDesktopLabel();
             UpdateBattery();
+        }
+    }
+
+    private async Task RefreshFanAsync()
+    {
+        if (_isRefreshingFan) return;
+        _isRefreshingFan = true;
+        try
+        {
+            var status = await FanClient.GetStatusAsync();
+            // The service serves one client at a time; don't blank the label over one missed turn.
+            if (status is null && ++_fanMisses < 3 && _fanStatus is not null) return;
+            ShowFanStatus(status);
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"Failed to refresh fan status: {ex.Message}");
+        }
+        finally
+        {
+            _isRefreshingFan = false;
+        }
+    }
+
+    private void ShowFanStatus(FanStatus? status)
+    {
+        if (status is not null) _fanMisses = 0;
+        _fanStatus = status;
+
+        // The speed jumps around too much to sit in the bar; it is in the tooltip instead.
+        FanLabel.Text = status is null ? "—" : FanModeName(status.Mode) + (status.TempC is { } temp ? $" {temp:F0}℃" : "");
+        FanIcon.Text = status?.State is FanState.Emergency or FanState.Error ? "⚠" : "🌀";
+        FanGroup.ToolTip = status is null
+            ? "ファン制御サービスが動いていません"
+            : $"ファン：{FanModeName(status.Mode)}" + (status.Rpm is { } rpm ? $"（{rpm}rpm）" : "") + status.State switch
+            {
+                FanState.Emergency => "\n高温のため、本体の自動制御に戻しています",
+                FanState.Yielded => "\n他のファン制御ソフトが動いているため、手を引いています",
+                FanState.Error => "\n温度かファンを正しく読めないため、本体の自動制御に戻しています",
+                _ => "",
+            };
+
+        FanModeMenu.IsEnabled = status is not null;
+        foreach (MenuItem item in FanModeMenu.Items)
+            item.IsChecked = status is not null && (string)item.Tag == status.Mode.ToString();
+    }
+
+    private static string FanModeName(FanMode mode) => mode switch
+    {
+        FanMode.Quiet => "静か",
+        FanMode.Standard => "標準",
+        FanMode.Max => "最大",
+        _ => "自動",
+    };
+
+    private async void FanMode_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (sender is not MenuItem { Tag: string tag }) return;
+            ShowFanStatus(await FanClient.SetModeAsync(Enum.Parse<FanMode>(tag)));
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"Failed to set fan mode: {ex.Message}");
         }
     }
 

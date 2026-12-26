@@ -15,10 +15,18 @@
             <MenuItem Header="時計に秒を表示" IsCheckable="True" x:Name="ShowClockSecondsMenuItem" Tag="ClockSeconds" Click="ToggleVisibility_Click"/>
             <MenuItem Header="CPUを表示" IsCheckable="True" x:Name="ShowCpuMenuItem" Tag="Cpu" Click="ToggleVisibility_Click"/>
             <MenuItem Header="メモリを表示" IsCheckable="True" x:Name="ShowMemoryMenuItem" Tag="Memory" Click="ToggleVisibility_Click"/>
+            <MenuItem Header="ファンを表示" IsCheckable="True" x:Name="ShowFanMenuItem" Tag="Fan" Click="ToggleVisibility_Click"/>
             <MenuItem Header="ネットワークを表示" IsCheckable="True" x:Name="ShowNetworkMenuItem" Tag="Network" Click="ToggleVisibility_Click"/>
             <MenuItem Header="バッテリーを表示" IsCheckable="True" x:Name="ShowBatteryMenuItem" Tag="Battery" Click="ToggleVisibility_Click"/>
             <MenuItem Header="仮想デスクトップ番号を表示" IsCheckable="True" x:Name="ShowDesktopLabelMenuItem" Tag="DesktopLabel" Click="ToggleVisibility_Click"/>
             <MenuItem Header="実行中アプリ一覧を表示" IsCheckable="True" x:Name="ShowRunningAppsMenuItem" Tag="RunningApps" Click="ToggleVisibility_Click"/>
+            <Separator/>
+            <MenuItem Header="ファンの動作" x:Name="FanModeMenu">
+                <MenuItem Header="静か" Tag="Quiet" Click="FanMode_Click"/>
+                <MenuItem Header="標準" Tag="Standard" Click="FanMode_Click"/>
+                <MenuItem Header="最大（再起動まで）" Tag="Max" Click="FanMode_Click"/>
+                <MenuItem Header="自動（本体にまかせる）" Tag="Auto" Click="FanMode_Click"/>
+            </MenuItem>
             <Separator/>
             <MenuItem Header="終了（タスクバーを復元）" Click="ExitMenuItem_Click"/>
         </ContextMenu>
@@ -49,6 +57,11 @@
             <StackPanel x:Name="MemoryGroup" Orientation="Horizontal">
                 <TextBlock Text="💾" Width="20" TextAlignment="Center" Foreground="White" FontSize="13" VerticalAlignment="Center"/>
                 <TextBlock x:Name="MemoryLabel" Width="40" Foreground="White" FontSize="13" TextAlignment="Right" VerticalAlignment="Center"/>
+            </StackPanel>
+            <TextBlock x:Name="FanSeparator" Text="  |  " Foreground="Gray" FontSize="13" VerticalAlignment="Center"/>
+            <StackPanel x:Name="FanGroup" Orientation="Horizontal" Background="Transparent">
+                <TextBlock x:Name="FanIcon" Text="🌀" Width="20" TextAlignment="Center" Foreground="White" FontSize="13" VerticalAlignment="Center"/>
+                <TextBlock x:Name="FanLabel" Text="—" Width="70" Foreground="White" FontSize="13" TextAlignment="Right" VerticalAlignment="Center"/>
             </StackPanel>
             <TextBlock x:Name="NetworkSeparator" Text="  |  " Foreground="Gray" FontSize="13" VerticalAlignment="Center"/>
             <TextBlock x:Name="NetworkLabel" Width="250" Foreground="White" FontSize="13" VerticalAlignment="Center"/>

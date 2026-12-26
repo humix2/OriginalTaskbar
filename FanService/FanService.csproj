@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>OriginalTaskbar.Fan</RootNamespace>
+    <AssemblyName>OriginalTaskbar.FanService</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
+  </ItemGroup>
+
+  <!-- Signed, unmodified modules from github.com/namazso/PawnIO.Modules 0.2.12 (LGPL-2.1, see COPYING). -->
+  <ItemGroup>
+    <None Include="modules\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

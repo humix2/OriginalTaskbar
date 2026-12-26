@@ -9,10 +9,16 @@
     <RootNamespace>OriginalTaskbar</RootNamespace>
     <AssemblyName>OriginalTaskbar</AssemblyName>
     <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- FanService is a separate program; only the pipe contract is shared. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);FanService/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Slions.VirtualDesktop" Version="6.9.2" />
     <PackageReference Include="Slions.VirtualDesktop.WPF" Version="6.9.2" />  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="FanService/FanProtocol.cs" Link="FanProtocol.cs" />
+  </ItemGroup>
 
 </Project>

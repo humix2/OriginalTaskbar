@@ -9,6 +9,7 @@ internal sealed class AppSettings
     public bool ShowClockSeconds { get; set; } = true;
     public bool ShowCpu { get; set; } = true;
     public bool ShowMemory { get; set; } = true;
+    public bool ShowFan { get; set; } = true;
     public bool ShowNetwork { get; set; } = true;
     public bool ShowBattery { get; set; } = true;
     public bool ShowDesktopLabel { get; set; } = true;

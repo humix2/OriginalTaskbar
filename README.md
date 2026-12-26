@@ -27,6 +27,10 @@ Windows標準のタスクバーを非表示にして、代わりに画面上端�
 - `SHAppBarMessage`（AppBar API）でOSの作業領域を予約。最大化したウィンドウがバーの下に潜り込まず、重ならない
 - 仮想デスクトップへのピン留め（`Slions.VirtualDesktop`経由）により、このバー自体はどの仮想デスクトップに切り替えても常に表示され続ける
 
+### ファン制御（GPD Win Max 2 / G1619-04 専用、任意）
+- ファンの動作モードとCPU温度を表示（回転数はマウスを乗せると出る）。右クリックの「ファンの動作」で「静か／標準／最大／自動」を切り替え
+- 実際の制御は、別プロセスのWindowsサービス`FanService`が行う（下記）。入れていない場合は「—」と表示されるだけで、他の機能には影響しない
+
 ### カスタマイズ
 - バーを右クリックすると、各項目（時計・CPU・メモリ・ネットワーク・バッテリー・仮想デスクトップ番号・実行中アプリ一覧）の表示/非表示をチェックボックスで切り替え可能
 - 設定は`%AppData%\OriginalTaskbar\settings.json`に保存され、再起動後も維持される
@@ -42,6 +46,8 @@ Windows標準のタスクバーを非表示にして、代わりに画面上端�
 | `LowLevelKeyboardHook.cs` | Winキー押下を検知するグローバルキーボードフック |
 | `AppBarService.cs` | `SHAppBarMessage`によるワークエリア予約 |
 | `RunningAppsService.cs` | 実行中ウィンドウの列挙・仮想デスクトップ判定・アイコン取得 |
+| `FanClient.cs` | `FanService`との通信（名前付きパイプ） |
+| `FanService/` | ファン制御サービス（別プロジェクト） |
 | `AppSettings.cs` | 表示/非表示設定の読み書き（JSON） |
 | `Log.cs` | ファイルベースの診断ログ（既定で無効。`Enabled`フラグで切替） |
 
@@ -59,6 +65,24 @@ dotnet run
 
 - .NET 8 SDK、Windows 10 build 19041（20H1）以降が必要
 - **管理者権限のターミナルからは実行しないこと**。Explorerは通常非管理者で動作しており、権限が異なるとシェルの仮想デスクトップCOM APIの呼び出しが軒並み失敗する
+
+## FanService
+
+バーは管理者権限で動かせないため、ハードウェアに触れる部分だけをSYSTEM権限のサービスに分けている。バーから送れるのは状態の問い合わせとモードの切り替えだけで、ECの番地や速さの値は渡せない。
+
+前提：[PawnIO](https://pawnio.eu/)。ビルドは通常の権限で、インストールは管理者のPowerShell 7で行う。
+
+```
+dotnet publish FanService -c Release -o FanService/bin/publish
+FanService/Install.ps1      # 更新も同じ。削除は Uninstall.ps1
+```
+
+- インストール先は`C:\Program Files\OriginalTaskbar\FanService`。選んだモードも同じ場所の`fan.json`に保存（初期値は「自動」）
+- 次の場合は本体（EC）の自動制御に戻す：85℃以上（75℃未満で復帰）、温度やファンを正しく読めない、スリープ・停止・シャットダウン、Fan Controlの起動中、制御ループの停止
+- 「最大」は温度に関係なく全開で回し続ける（85℃以上や温度を読めないときも戻さない）。保存はせず、PCやサービスの再起動後は直前に選んでいたモードに戻る
+- サービスが強制終了されると、5秒後に再起動するまでファンは最後の速さのままになる
+- `OriginalTaskbar.FanService.exe --simulate`で、実機に触れずにバーとの連携を試せる
+- `FanService/modules`の`.bin`は[PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) 0.2.12の署名済みモジュール（LGPL-2.1、無改変）
 
 ## 既知の制約
 
